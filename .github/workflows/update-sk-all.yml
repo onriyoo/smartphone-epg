@@ -48,6 +48,11 @@ jobs:
 
           for old in old_urls:
               s = s.replace(old, new)
+          old_regex = r"""r'<div\\s+class="cascader__options"""
+          new_regex = r"""r'<div\s+class="cascader__options"""
+          if old_regex not in s:
+              raise SystemExit("SK 정규식 원본을 찾지 못했습니다")
+          s = s.replace(old_regex, new_regex, 1)
 
           if new not in s:
               raise SystemExit("SK API 주소 확인 실패")
