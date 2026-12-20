@@ -40,15 +40,19 @@ jobs:
           p = Path(sk.__file__)
           s = p.read_text(encoding="utf-8")
 
-          old = "https://www.bworld.co.kr/myb/core-prod/product/btv-channel/week-frmt-list"
-          new = "https://www.bworld.co.kr/services/live-schedule/btvcable-channel/week-frmt-list"
+          old_urls = [
+              "https://www.bworld.co.kr/myb/core-prod/product/btv-channel/week-frmt-list",
+              "https://www.bworld.co.kr/services/live-schedule/btvcable-channel/week-frmt-list",
+          ]
+          new = "https://www.bworld.co.kr/services/live-schedule/btv-channel/week-frmt-list"
 
-          if old in s:
+          for old in old_urls:
               s = s.replace(old, new)
-              p.write_text(s, encoding="utf-8")
-          elif new not in s:
+
+          if new not in s:
               raise SystemExit("SK API 주소 확인 실패")
 
+          p.write_text(s, encoding="utf-8")
           print("SK API 주소 확인 완료")
           PY
 
@@ -107,167 +111,50 @@ jobs:
             --channelfile Channel.json \
             --xmlfile epg_sk_candidate.xml
 
-      - name: Validate and merge
+      - name: Validate and publish SK EPG
         run: |
           python - <<'PY'
           import xml.etree.ElementTree as ET
-          from collections import defaultdict, Counter
           from pathlib import Path
-          import copy
           import os
 
-          old_file = Path("epg.xml")
-          new_file = Path("epg_sk_candidate.xml")
+          src = Path("epg_sk_candidate.xml")
+          dst = Path("epg.xml")
 
-          if not old_file.exists() or not new_file.exists():
-              raise SystemExit("기존 EPG 또는 신규 EPG 파일 없음")
+          if not src.exists():
+              raise SystemExit("SK 수집 파일 없음")
 
-          old_root = ET.parse(old_file).getroot()
-          new_root = ET.parse(new_file).getroot()
+          root = ET.parse(src).getroot()
+          channels = root.findall("channel")
+          programs = root.findall("programme")
 
-          old_channels = old_root.findall("channel")
-          old_programs = old_root.findall("programme")
+          ids = [c.get("id") for c in channels]
+          if len(channels) < 100 or len(set(ids)) != len(ids):
+              raise SystemExit("SK 채널 검증 실패")
 
-          new_channels = new_root.findall("channel")
-          new_programs = new_root.findall("programme")
+          known = set(ids)
+          if len(programs) < 1000:
+              raise SystemExit("SK 편성표 부족")
 
-          print("기존 채널:", len(old_channels))
-          print("신규 채널:", len(new_channels))
-          print("신규 편성표:", len(new_programs))
-
-          if len(new_channels) < 100:
-              raise SystemExit("신규 채널 수 부족")
-
-          if len(new_programs) < max(1000, int(len(old_programs) * 0.5)):
-              raise SystemExit("신규 편성표 수 부족. 기존 EPG 보존")
-
-          new_day_counts = defaultdict(int)
-          old_day_counts = defaultdict(int)
-
-          for p in new_programs:
-              day = p.get("start", "")[:8]
-              if len(day) == 8 and day.isdigit():
-                  new_day_counts[(p.get("channel"), day)] += 1
-
-          for p in old_programs:
-              day = p.get("start", "")[:8]
-              if len(day) == 8 and day.isdigit():
-                  old_day_counts[(p.get("channel"), day)] += 1
-
-          days = sorted({day for cid, day in new_day_counts})
-
-          if len(days) < 3:
-              raise SystemExit("신규 편성 날짜가 3일 미만입니다.")
-
-          target_days = set(days[-3:])
-          replace_dates = set()
-
-          for (cid, day), count in new_day_counts.items():
-              if day not in target_days or count < 3:
-                  continue
-
-              old_count = old_day_counts[(cid, day)]
-
-              if old_count >= 3 and count < old_count * 0.6:
-                  continue
-
-              replace_dates.add((cid, day))
-
-          # 기존 채널 정보 보존 및 신규 채널 추가
-          channel_map = {
-              c.get("id"): copy.deepcopy(c)
-              for c in old_channels
-          }
-
-          for c in new_channels:
-              if c.get("id") not in channel_map:
-                  channel_map[c.get("id")] = copy.deepcopy(c)
-
-          merged_root = ET.Element(old_root.tag, old_root.attrib)
-
-          for child in old_root:
-              if child.tag not in ("channel", "programme"):
-                  merged_root.append(copy.deepcopy(child))
-
-          for c in channel_map.values():
-              merged_root.append(c)
-
-          # 기존 자료 중 정상 교체 대상이 아닌 날짜는 보존
-          merged_programs = []
-
-          for p in old_programs:
-              day = p.get("start", "")[:8]
-              key = (p.get("channel"), day)
-
-              if day not in target_days:
-                  continue
-
-              if key in replace_dates:
-                  continue
-
-              merged_programs.append(copy.deepcopy(p))
-
-          # 정상 수집된 날짜만 신규 편성표 추가
-          for p in new_programs:
-              day = p.get("start", "")[:8]
-              key = (p.get("channel"), day)
-
-              if day in target_days and key in replace_dates:
-                  merged_programs.append(copy.deepcopy(p))
-
-          # 중복 제거
-          seen = set()
-
-          for p in merged_programs:
-              key = (p.get("channel"), p.get("start"), p.get("stop"))
-              if key in seen:
-                  continue
-              seen.add(key)
-              merged_root.append(p)
-
-          final_channels = merged_root.findall("channel")
-          final_programs = merged_root.findall("programme")
-
-          active_ids = {p.get("channel") for p in final_programs}
-
-          old_ids = {c.get("id") for c in old_channels}
-          missing_old_ids = old_ids - active_ids
-
-          if missing_old_ids:
-              old_names = {
-                  c.get("id"): c.findtext("display-name", c.get("id"))
-                  for c in old_channels
-              }
-              missing_names = [
-                  old_names.get(cid, cid)
-                  for cid in sorted(missing_old_ids)
-              ]
-              raise SystemExit(
-                  "기존 채널 편성표 누락. 기존 EPG 보존: "
-                  + ", ".join(missing_names)
-              )
-
-          known_ids = {c.get("id") for c in final_channels}
-
-          if any(p.get("channel") not in known_ids for p in final_programs):
+          if any(p.get("channel") not in known for p in programs):
               raise SystemExit("채널 연결 오류")
 
-          temp = Path("epg_sk_all_merged.xml")
+          if any(not (p.findtext("title") or "").strip() for p in programs):
+              raise SystemExit("프로그램 제목 누락")
 
-          ET.ElementTree(merged_root).write(
-              temp,
-              encoding="utf-8",
-              xml_declaration=True
-          )
+          days = {p.get("start", "")[:8] for p in programs}
+          if len(days) < 3:
+              raise SystemExit("편성 날짜 부족")
 
-          ET.parse(temp)
-          os.replace(temp, old_file)
+          temp = Path("epg.xml.tmp")
+          temp.write_bytes(src.read_bytes())
+          os.replace(temp, dst)
 
-          print("===== SK EPG 갱신 성공 =====")
-          print("채널:", len(final_channels))
-          print("편성표:", len(final_programs))
-          print("갱신 채널-날짜:", len(replace_dates))
-          print("편성 날짜:", sorted(target_days))
+          ET.parse(dst)
+          print("===== SK 전용 EPG 게시 준비 완료 =====")
+          print("채널:", len(channels))
+          print("편성표:", len(programs))
+          print("편성 날짜:", len(days))
           PY
 
       - name: Commit and push
@@ -275,7 +162,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add Channel.json epg.xml
+          git add Channel.json epg.xml .github/workflows/update-sk-all.yml
 
           if git diff --cached --quiet; then
             echo "변경 사항 없음"
