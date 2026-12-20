@@ -719,7 +719,6 @@
     ]
   },
   "WAVVE": {
-    "ENABLED": false,
     "MY_CHANNELS": [
       {
         "ServiceId": "C5702",
