@@ -80,28 +80,75 @@ jobs:
 
           PY
 
-      - name: Refresh SK cache timestamp
+      - name: Refresh SK channel cache from B tv page
         run: |
           python - <<'PY'
-          import re
+          import json, re
           from pathlib import Path
+          from html import unescape
           from datetime import datetime, timezone
+          from urllib.request import Request, urlopen
 
-          p = Path("Channel.json")
-          s = p.read_text(encoding="utf-8")
+          url = "https://www.bworld.co.kr/services/live-schedule/btv"
+          req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+          page = urlopen(req, timeout=20).read().decode("utf-8")
 
-          s, n = re.subn(
-              r'("SK"\s*:\s*\{\s*"UPDATED"\s*:\s*")[^"]+(")',
-              lambda m: m.group(1) + datetime.now(timezone.utc).isoformat() + m.group(2),
-              s,
-              count=1
+          groups = re.findall(
+              r'<div\s+class="cascader__options"[^>]*data-group-label="([^"]+)"[^>]*>(.*?)</div>',
+              page, re.S
           )
 
-          if n != 1:
-              raise SystemExit("SK 캐시 갱신 실패")
+          old = json.loads(Path("Channel.json").read_text(encoding="utf-8"))
+          old_channels = old["SK"]["CHANNELS"]
+          old_map = {str(x["ServiceId"]): x for x in old_channels}
 
-          p.write_text(s, encoding="utf-8")
-          print("SK 캐시 갱신 완료")
+          channels = []
+          for category, block in groups:
+              found = re.findall(
+                  r'class="cascader__option".*?data-value="([^"]+)".*?cascader__option-label">(.*?)</span>',
+                  block, re.S
+              )
+              for sid, name in found:
+                  channels.append({
+                      "Name": unescape(name).strip(),
+                      "No": str(old_map.get(sid, {}).get("No", sid)),
+                      "ServiceId": sid,
+                      "Category": unescape(category).strip()
+                  })
+
+          if len(channels) < 100:
+              raise SystemExit("SK 채널 목록 수집 실패")
+
+          available = {x["ServiceId"] for x in channels}
+
+          cfg_path = Path("epg2xml_sk_filtered_v2.json")
+          cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+          selected = cfg["SK"]["MY_CHANNELS"]
+          kept = [x for x in selected if str(x["ServiceId"]) in available]
+          removed = len(selected) - len(kept)
+
+          if len(kept) < 100:
+              raise SystemExit("사용 가능한 SK 설정 채널 부족")
+
+          cfg["SK"]["MY_CHANNELS"] = kept
+          cfg_path.write_text(
+              json.dumps(cfg, ensure_ascii=False, indent=2),
+              encoding="utf-8"
+          )
+
+          old["SK"]["CHANNELS"] = channels
+          old["SK"]["TOTAL"] = len(channels)
+          old["SK"]["UPDATED"] = datetime.now(timezone.utc).isoformat()
+
+          Path("Channel.json").write_text(
+              json.dumps(old, ensure_ascii=False, indent=2),
+              encoding="utf-8"
+          )
+
+          print("현재 SK 채널:", len(channels))
+          print("기존 설정 중 사용 가능:", len(kept))
+          print("사용 불가 제외:", removed)
           PY
 
       - name: Collect SK EPG
